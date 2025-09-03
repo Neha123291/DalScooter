@@ -1,0 +1,93 @@
+# GitLab CI/CD Pipeline for Pulumi Deployment
+# Place this file in the root of your repository as .gitlab-ci.yml
+
+stages:
+  - validate
+  - deploy
+
+variables:
+  # Use GitLab's built-in variables for better security
+  AWS_DEFAULT_REGION: "us-east-1"  # Change to your preferred region
+  PULUMI_BACKEND_URL: "s3://your-pulumi-state-bucket"  # Optional: if using S3 backend
+
+# Cache node_modules and Pulumi plugins for faster builds
+cache:
+  paths:
+    - node_modules/
+    - .pulumi/
+
+# Only run on main branch pushes and merge requests
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# Validate Pulumi configuration (runs on all branches)
+validate:
+  stage: validate
+  image: pulumi/pulumi:latest
+  before_script:
+    - npm install  # Install dependencies if you have package.json
+  script:
+    - pulumi login $PULUMI_BACKEND_URL
+    - pulumi stack select $PULUMI_STACK_NAME
+    - pulumi config refresh
+    - pulumi preview --diff
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+  artifacts:
+    reports:
+      # Store preview output for review
+      junit: pulumi-preview.xml
+    paths:
+      - pulumi-preview.txt
+    expire_in: 1 week
+
+# Deploy infrastructure (only on main branch)
+deploy:
+  stage: deploy
+  image: pulumi/pulumi:latest
+  before_script:
+    - npm install  # Install dependencies if you have package.json
+  script:
+    - echo "Starting Pulumi deployment..."
+    - pulumi login $PULUMI_BACKEND_URL
+    - pulumi stack select $PULUMI_STACK_NAME
+    - pulumi config refresh
+    - pulumi up --yes --suppress-outputs
+    - echo "Deployment completed successfully!"
+  only:
+    - main  # Only deploy on main branch
+  environment:
+    name: production
+    url: $PULUMI_STACK_URL  # Optional: link to your app
+  artifacts:
+    paths:
+      - pulumi-outputs.json
+    expire_in: 1 month
+  # Retry failed deployments up to 2 times
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+
+# Optional: Manual rollback job
+rollback:
+  stage: deploy
+  image: pulumi/pulumi:latest
+  before_script:
+    - npm install
+  script:
+    - pulumi login $PULUMI_BACKEND_URL
+    - pulumi stack select $PULUMI_STACK_NAME
+    - pulumi stack history
+    - echo "Manual rollback initiated..."
+    # Add specific rollback logic here if needed
+  when: manual
+  only:
+    - main
+  environment:
+    name: production
+    action: stop
